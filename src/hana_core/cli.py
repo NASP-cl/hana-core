@@ -1,9 +1,12 @@
-"""Los cuatro verbos. Este es el estandar de despliegue.
+"""Los verbos. Este es el estandar de despliegue.
 
     python -m hana_<servicio> validar               revisa config y estilo. No escribe
     python -m hana_<servicio> registrar             publica el manifiesto. Idempotente
     python -m hana_<servicio> correr [--prueba]     ejecuta el pipeline
     python -m hana_<servicio> estado                ultima corrida y capas publicadas
+    python -m hana_<servicio> atender [--una-vez]   procesa los archivos de la bandeja;
+                                                    queda encendido (solo si el servicio
+                                                    declara `tipos_de_archivo`)
 
 El programador de tareas solo llama a estos verbos; no sabe nada de cada servicio.
 Por eso agregar un servicio es dejar la carpeta, validar, registrar y agendar correr.
@@ -29,10 +32,12 @@ def construir_parser(nombre: str) -> argparse.ArgumentParser:
     )
     p.add_argument(
         "verbo",
-        choices=["validar", "registrar", "correr", "estado"],
+        choices=["validar", "registrar", "correr", "estado", "atender"],
         help="validar: revisa y no escribe | registrar: publica el manifiesto | "
-        "correr: ejecuta el pipeline | estado: ultima corrida",
+        "correr: ejecuta el pipeline | estado: ultima corrida | atender: procesa los archivos subidos",
     )
+    p.add_argument("--una-vez", action="store_true", help="con `atender`: revisa la bandeja una vez y termina")
+    p.add_argument("--intervalo", type=float, default=10, help="con `atender`: segundos entre revisiones")
     p.add_argument("--prueba", action="store_true", help="con `correr`: muestra que haria, sin escribir")
     p.add_argument("--json", action="store_true", help="salida en JSON, para el programador de tareas")
     p.add_argument("--verboso", action="store_true", help="log de nivel DEBUG")
@@ -89,6 +94,11 @@ def main(servicio: ServicioBase, argv: Sequence[str] | None = None) -> int:
                 (f"(prueba) {res.mensaje}" if args.prueba else res.mensaje)
                 + (f"\n{res.filas} fila(s)." if res.filas else ""),
             )
+            return 0
+
+        if args.verbo == "atender":
+            n = servicio.atender(intervalo=args.intervalo, una_vez=args.una_vez)
+            salida({"servicio": servicio.nombre, "atendidos": n}, f"{n} archivo(s) atendido(s).")
             return 0
 
         est = servicio.estado()

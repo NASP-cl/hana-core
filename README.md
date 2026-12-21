@@ -100,6 +100,7 @@ python -m hana_ejemplo correr
        registrar  → validar; si pasa, publica los manifiestos     → tabla capas
        correr     → ejecuta el pipeline y anota la ejecución      → tabla corridas
        estado     → capas publicadas y última ejecución
+       atender    → procesa los archivos de la bandeja; queda encendido   → tabla archivos
 ```
 
 | Orden | Escribe | Código de salida |
@@ -108,13 +109,23 @@ python -m hana_ejemplo correr
 | `registrar` | Tabla `capas`. Idempotente por `servicio.capa` | `1` si `validar` falla: nunca se publica algo que no valida |
 | `correr [--prueba]` | Lo que escriba el pipeline, y una fila en `corridas` | `1` si el pipeline falla; la fila se anota igual, con estado `error` |
 | `estado` | Nada | `0` |
+| `atender [--una-vez] [--intervalo 10]` | Lo que escriba `procesar_archivo`, el estado de cada ficha de `archivos` y, si atendió algo, una fila en `corridas` | `2` si el servicio no declara `tipos_de_archivo` |
 
 Opciones: `--json` (salida para otro programa) y `--verboso` (log en DEBUG). El código
 `2` indica que falta un archivo obligatorio o que no cumple el contrato.
 
 **Registro local o Supabase.** Si están definidas `HANA_SUPABASE_URL` y
 `HANA_SUPABASE_SECRET_KEY`, el registro escribe en Supabase; si no, en
-`datos/registro/` del servicio. Las cuatro órdenes funcionan igual en los dos casos.
+`datos/registro/` del servicio. Las órdenes funcionan igual en los dos casos.
+
+**Archivos que suben las personas (`atender`).** Un servicio que recibe archivos declara
+`tipos_de_archivo` y define `procesar_archivo(ficha, ruta)`. Otra pieza del sistema guarda
+cada archivo en disco y deja su ficha en la tabla `archivos` como `Pendiente`; `atender`
+la toma, llama a `procesar_archivo` y la deja `Listo` (con lo que devolvió, en
+`resultado`) o `Rechazado` (con el motivo). Para rechazar un archivo que no sirve se
+levanta `ArchivoRechazado("motivo en palabras de quien lo subió")`; cualquier otro error
+se rechaza sin mostrar el detalle. Los archivos están en `HANA_ARCHIVOS_CARPETA`, como
+`<dos primeros caracteres del id>/<id>`.
 
 ---
 
@@ -204,7 +215,8 @@ Lo demás lo pone `ServicioBase`:
 | `self.config` | `config/config.json` leído |
 | `self.estilos` | `config/estilo.json` validado contra el contrato; `por_capa(nombre)` da una entrada |
 | `self.registro()` | El registro: Supabase o local |
-| `validar()`, `registrar()`, `correr()`, `estado()` | Las órdenes; no se redefinen |
+| `validar()`, `registrar()`, `correr()`, `estado()`, `atender()` | Las órdenes; no se redefinen |
+| `tipos_de_archivo`, `procesar_archivo()` | Solo si el servicio recibe archivos: qué tipos de la bandeja procesa y cómo |
 
 `validar()` revisa además que las capas que arma `manifiestos()` sean exactamente las que
 declara `[publica] capas`, y avisa si faltan los secretos declarados.

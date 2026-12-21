@@ -1,6 +1,6 @@
 [project]
 name = "hana-core"
-version = "0.1.0"
+version = "0.2.0"
 description = "Contrato de capas, registro y verbos comunes de los servicios de HANA"
 requires-python = ">=3.11"
 dependencies = ["pydantic>=2.7"]

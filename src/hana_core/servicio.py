@@ -2,11 +2,15 @@
 
 Un servicio es un modulo que sabe producir un dato y anunciarlo. Todos tienen la misma
 forma, y esa uniformidad es lo que permite agregarlos y quitarlos sin tocar el resto:
-el programador de tareas solo conoce los cuatro verbos, nunca el servicio.
+el programador de tareas solo conoce los verbos, nunca el servicio.
 
 Un servicio concreto hereda de ServicioBase y entrega dos cosas:
     manifiestos()  ->  que capas publica y como se dibujan
     ejecutar()     ->  el pipeline que produce los datos
+
+Y, si recibe archivos que suben las personas (verbo `atender`):
+    tipos_de_archivo      ->  que tipos de la bandeja le tocan
+    procesar_archivo()    ->  que hace con cada uno
 
 Todo lo demas (cargar y validar config, abrir el registro, anotar la corrida, los
 verbos de linea de comandos) lo pone este modulo, igual para todos.
@@ -16,6 +20,9 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import os
+import re
+import time
 import tomllib
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -23,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from hana_core.contrato import CONTRATO, ArchivoEstilo, Manifiesto
-from hana_core.registro import Registro, abrir_registro
+from hana_core.registro import LISTO, RECHAZADO, Registro, abrir_registro
 from hana_core.rutas import PathManager, raiz_proyecto
 
 logger = logging.getLogger(__name__)
@@ -42,6 +49,22 @@ class ErrorDeContrato(Exception):
     """La configuracion o el estilo no cumplen el contrato. Lo levanta `validar`."""
 
 
+class ArchivoRechazado(Exception):
+    """El archivo no sirve. El mensaje es para la persona que lo subio: en sus palabras."""
+
+
+#: Donde estan los archivos de la bandeja: <carpeta>/<dos primeros caracteres del id>/<id>.
+VARIABLE_CARPETA = "HANA_ARCHIVOS_CARPETA"
+_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def ruta_de_archivo(carpeta: Path, archivo_id: str) -> Path:
+    """La ruta de un archivo de la bandeja. El id es un uuid: nunca sale una ruta de afuera."""
+    if not _ID.match(archivo_id):
+        raise ValueError("id de archivo invalido")
+    return carpeta / archivo_id[:2] / archivo_id
+
+
 class ServicioBase(ABC):
     """Base comun. No se instancia directamente."""
 
@@ -49,6 +72,8 @@ class ServicioBase(ABC):
     nombre: str = ""
     #: version del contrato de capas que habla este servicio
     contrato: int = CONTRATO
+    #: tipos de la bandeja `archivos` que procesa este servicio (vacio: no atiende)
+    tipos_de_archivo: tuple[str, ...] = ()
 
     def __init__(self, raiz: Path | None = None) -> None:
         if not self.nombre:
@@ -106,6 +131,14 @@ class ServicioBase(ABC):
     @abstractmethod
     def ejecutar(self, prueba: bool = False) -> Resultado:
         """El pipeline. Con `prueba=True` no escribe nada: solo dice que haria."""
+
+    def procesar_archivo(self, ficha: dict[str, Any], ruta: Path) -> dict[str, Any]:
+        """Procesa un archivo de la bandeja y devuelve lo que salio (va a `resultado`).
+
+        `ficha` es su fila en la bandeja (tipo, nombre, quien lo subio, datos); `ruta`, el
+        archivo en disco. Si no sirve, levanta ArchivoRechazado con el motivo.
+        """
+        raise NotImplementedError(f"{self.nombre} no procesa archivos")
 
     # ------------------------------------------------------------------ verbos
     def validar(self) -> list[str]:
@@ -180,6 +213,63 @@ class ServicioBase(ABC):
             corrida.filas = res.filas
             corrida.mensaje = res.mensaje
         return res
+
+    def atender_una_vez(self, registro: Registro | None = None) -> int:
+        """Procesa lo que haya en la bandeja para este servicio. Devuelve cuantos resolvio."""
+        if not self.tipos_de_archivo:
+            return 0
+        reg = registro or self.registro()
+        carpeta = os.environ.get(VARIABLE_CARPETA, "")
+        resueltos = 0
+        for ficha in reg.pendientes(self.nombre, list(self.tipos_de_archivo)):
+            archivo_id = str(ficha.get("archivo_id", ""))
+            try:
+                if not carpeta:
+                    raise ArchivoRechazado("El servidor no tiene configurada la carpeta de archivos.")
+                ruta = ruta_de_archivo(Path(carpeta), archivo_id)
+                if not ruta.is_file():
+                    raise ArchivoRechazado("El archivo no llegó al servidor. Vuelva a subirlo.")
+                resultado = self.procesar_archivo(ficha, ruta)
+                reg.resolver(archivo_id, LISTO, resultado=resultado)
+                logger.info(f"archivo {archivo_id} ({ficha.get('tipo')}) listo: {resultado}")
+            except ArchivoRechazado as e:
+                reg.resolver(archivo_id, RECHAZADO, motivo=str(e))
+                logger.info(f"archivo {archivo_id} rechazado: {e}")
+            except Exception as e:
+                # Un error nuestro no se le muestra a la persona con detalles internos.
+                reg.resolver(archivo_id, RECHAZADO, motivo="No se pudo procesar el archivo. Avise al equipo.")
+                logger.error(f"archivo {archivo_id}: {type(e).__name__}: {e}")
+                logger.debug("detalle", exc_info=True)
+            resueltos += 1
+        return resueltos
+
+    def atender(self, intervalo: float = 10, una_vez: bool = False) -> int:
+        """Revisa la bandeja cada `intervalo` segundos y procesa lo que llega.
+
+        Queda encendido (lo levanta systemd y lo reinicia si cae). Una caida de la red o
+        de la base no lo detiene: lo anota y vuelve a intentar en la vuelta siguiente.
+        """
+        if not self.tipos_de_archivo:
+            raise ErrorDeContrato(f"{self.nombre} no declara `tipos_de_archivo`: no atiende archivos")
+        logger.info(f"atendiendo {', '.join(self.tipos_de_archivo)} cada {intervalo:g} s")
+        total = 0
+        reg = self.registro()
+        while True:
+            try:
+                n = self.atender_una_vez(reg)
+            except Exception as e:
+                logger.error(f"no se pudo revisar la bandeja: {e}")
+                n = 0
+            if n:
+                from hana_core.corridas import anotar
+
+                with anotar(reg, self.nombre) as corrida:
+                    corrida.filas = n
+                    corrida.mensaje = f"{n} archivo(s) atendido(s)"
+            total += n
+            if una_vez:
+                return total
+            time.sleep(intervalo)
 
     def estado(self) -> dict[str, Any]:
         """Ultima corrida y capas publicadas. No escribe nada."""
