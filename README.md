@@ -317,6 +317,19 @@ que ese servicio sube su etiqueta. Los cambios de cada versión están en
 Para publicar: subir `version` en `pyproject.toml`, anotar en `CAMBIOS.md` y crear la
 etiqueta `vX.Y.Z` sobre `main`.
 
+**Llevar una versión nueva a un servicio:**
+
+1. En el servicio, cambiar la etiqueta en la dependencia de `pyproject.toml`
+   (`hana-core @ git+https://github.com/…/hana-core@vX.Y.Z`).
+2. Reinstalar (`pip install -e .`) y correr sus revisiones: `ruff check .`,
+   `python -m hana_core.arquitectura`, `python -m pytest` y `validar`.
+3. Si cambió el manifiesto, volver a publicarlo con `registrar`.
+4. Donde corre el servicio: bajar el cambio, reinstalar y `validar` antes de la próxima
+   ejecución programada.
+
+Una etiqueta publicada no se mueve ni se borra: un servicio fijado a ella tiene que poder
+reinstalarse siempre igual.
+
 ---
 
 ## Desarrollar
